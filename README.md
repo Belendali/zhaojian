@@ -1,4 +1,4 @@
-# 照见 · 人间 / 真我
+# Illumined (照见) · the earthly self / the higher self
 
 A 3D web art piece: the earthly self in front, the true self towering behind as a translucent body of light. Press and hold to reveal it.
 
