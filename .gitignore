@@ -1,0 +1,11 @@
+.DS_Store
+# raw high-poly AI models (the -lo versions are what the pages load)
+assets/human.glb
+assets/self.glb
+# reference images and the 2D version built on them stay local
+assets/art.jpg
+assets/maps.png
+assets/src.webp
+assets/ref-human.png
+assets/ref-self.png
+v1-2d.html

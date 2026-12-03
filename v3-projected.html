@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>照见 · 3D demo</title>
+<style>
+  html,body{margin:0;height:100%;background:#03060d;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+  canvas{display:block}
+  .ui{position:fixed;inset:0;pointer-events:none;font-family:"Songti SC","Noto Serif SC","STSong",serif;color:#e9eef8}
+  .title{position:absolute;top:44px;left:50%;transform:translateX(-50%);writing-mode:vertical-rl;letter-spacing:.6em;font-size:22px;opacity:.85}
+  .title small{display:block;font-size:11px;letter-spacing:.4em;opacity:.55;margin-top:14px}
+  .hint{position:absolute;bottom:56px;left:0;right:0;text-align:center;font-size:14px;letter-spacing:.35em;opacity:.75;transition:opacity .8s}
+  .ring{position:absolute;bottom:92px;left:50%;width:46px;height:46px;margin-left:-23px;transition:opacity .8s}
+  .ring circle{fill:none;stroke-width:1.5}
+  .shade{position:absolute;left:0;right:0;bottom:0;height:40%;background:linear-gradient(rgba(3,6,13,0),rgba(3,6,13,.85) 60%,#03060d);opacity:0;transition:opacity 1.6s}
+  .result{position:absolute;bottom:64px;left:0;right:0;text-align:center;opacity:0;transition:opacity 1.6s}
+  .result h2{margin:0 0 10px;font-weight:400;font-size:26px;letter-spacing:.5em;text-indent:.5em;text-shadow:0 0 18px rgba(120,190,255,.7)}
+  .result .tag{font-size:11px;letter-spacing:.4em;opacity:.6;margin-bottom:16px}
+  .result p{margin:0 auto;max-width:300px;font-size:14px;line-height:2;opacity:.85}
+  .again{margin-top:22px;display:inline-block;font-size:12px;letter-spacing:.3em;padding:8px 18px;border:1px solid rgba(233,238,248,.35);border-radius:20px;cursor:pointer;font-family:inherit;color:inherit;background:transparent;pointer-events:none}
+  .on .shade,.on .result{opacity:1}
+  .on .again{pointer-events:auto}
+  .on .hint,.on .ring{opacity:0}
+  .loading{position:absolute;top:50%;left:0;right:0;text-align:center;font-size:12px;letter-spacing:.4em;opacity:.5;transition:opacity 1s}
+</style>
+</head>
+<body>
+<div class="ui" id="ui">
+  <div class="title">照见<small>人间 · 真我</small></div>
+  <div class="loading" id="loading">入 定 中</div>
+  <svg class="ring" viewBox="0 0 46 46"><circle cx="23" cy="23" r="21" stroke="rgba(233,238,248,.18)"/><circle id="prog" cx="23" cy="23" r="21" stroke="#bfe0ff" stroke-dasharray="132" stroke-dashoffset="132" transform="rotate(-90 23 23)"/></svg>
+  <div class="hint">闭上眼 · 长按照见</div>
+  <div class="shade"></div>
+  <div class="result">
+    <h2>守灯者</h2>
+    <div class="tag">青琉璃 · 水 · 静</div>
+    <p>你在人间守着一盏小灯，<br>它在你身后，替你记得为何而亮。</p>
+    <button class="again" id="again">回到人间</button>
+  </div>
+</div>
+
+<script type="importmap">{"imports":{
+  "three":"https://unpkg.com/three@0.160.0/build/three.module.js",
+  "three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"
+}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
+import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
+import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
+import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
+
+// ---- tweakables -------------------------------------------------------------
+const HUMAN={url:'assets/human-lo.glb', height:1.05, rotY:0, pos:[0,0,0]};        // seated scholar, foreground
+const SELF ={url:'assets/self-lo.glb',  height:3.1,  rotY:0, pos:[0,0.0,-3.8]}; // true self, towering behind
+const BG=0x03060d;
+
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.toneMapping=THREE.ACESFilmicToneMapping; renderer.toneMappingExposure=1.1;
+document.body.prepend(renderer.domElement);
+
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(BG);
+scene.fog=new THREE.FogExp2(BG,0.05);
+const camera=new THREE.PerspectiveCamera(46,1,0.05,200);
+
+const U={uTime:{value:0}};
+const rise={value:-2};        // world height the true self has lit up to
+const gain={value:1};
+
+// ---- light body: fresnel glass that lights up from the bottom ---------------
+function lightBody(){
+  const m=new THREE.MeshStandardMaterial({transparent:true,depthWrite:false,blending:THREE.AdditiveBlending});
+  m.onBeforeCompile=s=>{
+    Object.assign(s.uniforms,{uGain:gain,uRise:rise,uTime:U.uTime});
+    s.vertexShader='varying float vWY;\n'+s.vertexShader.replace('#include <project_vertex>','#include <project_vertex>\n vWY=(modelMatrix*vec4(transformed,1.)).y;');
+    s.fragmentShader='uniform float uGain,uRise,uTime; varying float vWY;\n'+s.fragmentShader.replace('#include <dithering_fragment>',`
+      float fr=pow(1.-abs(dot(normalize(normal),normalize(vViewPosition))),1.8);
+      float flow=sin(vWY*3.5-uTime*1.3)*.5+.5;
+      vec3 c=mix(vec3(.03,.17,.8),vec3(.5,.82,1.),fr);
+      float a=(fr*.75+.09+flow*.05)*.62;
+      float vis=1.-smoothstep(uRise-.9,uRise,vWY);
+      float dimV=.07+.05*fr;                         // a faint outline is always there
+      float edge=smoothstep(.22,0.,abs(vWY-uRise))*(.3+.7*fr);
+      gl_FragColor=vec4((c*a*mix(dimV,1.,vis)+vec3(.55,.82,1.)*edge*.3)*uGain,1.);
+    `);
+  };
+  return m;
+}
+
+// ---- light ------------------------------------------------------------------
+scene.add(new THREE.HemisphereLight(0x30446e,0x07080c,0.35));
+const lampLight=new THREE.PointLight(0xffa04a,1.4,5,1.8); lampLight.position.set(0.18,0.32,0.75); scene.add(lampLight);
+const fill=new THREE.DirectionalLight(0xc8d4ff,.55); fill.position.set(-1,1.6,3); scene.add(fill);
+const rimLight=new THREE.PointLight(0x5aa0ff,0,14,1.4); rimLight.position.set(0,1.8,-1.4); scene.add(rimLight);
+
+// floor + a small oil lamp in front of the scholar (the warm light of the human world)
+const floor=new THREE.Mesh(new THREE.CircleGeometry(12,64),new THREE.MeshStandardMaterial({color:0x0a0b10,roughness:.85}));
+floor.rotation.x=-Math.PI/2; floor.scale.setScalar(.35); scene.add(floor); // small: just catches the lamp light, no visible horizon
+const lamp=new THREE.Group();
+lamp.add(new THREE.Mesh(new THREE.CylinderGeometry(.05,.045,.075,16),new THREE.MeshStandardMaterial({color:0x2a1408,emissive:0xff8a2a,emissiveIntensity:5})));
+const dish=new THREE.Mesh(new THREE.CylinderGeometry(.08,.06,.02,20),new THREE.MeshStandardMaterial({color:0x3a2412,roughness:.5,metalness:.4}));
+dish.position.y=-.045; lamp.add(dish);
+lamp.position.set(0.18,0.07,0.62); scene.add(lamp);
+
+// ---- silk ribbons of light around the true self -------------------------------
+function ribbonGeo(i){
+  const pts=[], a0=i/6*Math.PI*2, dir=i%2?1:-1;
+  for(let k=0;k<=30;k++){const t=k/30, a=a0+t*3.0*dir, r=1.2+Math.sin(t*Math.PI)*1.6;
+    pts.push(new THREE.Vector3(Math.cos(a)*r,-.4+t*5.6,SELF.pos[2]+Math.sin(a)*r*.6));}
+  const curve=new THREE.CatmullRomCurve3(pts), N=160, fr=curve.computeFrenetFrames(N,false);
+  const pos=[],uv=[],idx=[];
+  for(let k=0;k<=N;k++){const t=k/N,p=curve.getPointAt(t),w=.04+Math.sin(t*Math.PI)*.24, n=fr.normals[k];
+    pos.push(p.x-n.x*w,p.y-n.y*w,p.z-n.z*w,p.x+n.x*w,p.y+n.y*w,p.z+n.z*w); uv.push(t,0,t,1);
+    if(k<N){const a=k*2; idx.push(a,a+1,a+2,a+1,a+3,a+2);}}
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3)); g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2)); g.setIndex(idx);
+  return g;
+}
+for(let i=0;i<6;i++) scene.add(new THREE.Mesh(ribbonGeo(i),new THREE.ShaderMaterial({
+  uniforms:{uTime:U.uTime,uGain:gain,uRise:rise,uPhase:{value:i*1.7}},
+  transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.DoubleSide,
+  vertexShader:`varying vec2 vUv; varying float vWY; void main(){vUv=uv; vec4 w=modelMatrix*vec4(position,1.); vWY=w.y; gl_Position=projectionMatrix*viewMatrix*w;}`,
+  fragmentShader:`uniform float uTime,uGain,uRise,uPhase; varying vec2 vUv; varying float vWY;
+    void main(){
+      float across=pow(max(sin(vUv.y*3.14159),0.),1.6), along=pow(max(sin(vUv.x*3.14159),0.),1.2);
+      float flow=.35+.65*smoothstep(.3,1.,sin(vUv.x*14.-uTime*1.2+uPhase)*.5+.5);
+      float vis=1.-smoothstep(uRise-.8,uRise,vWY);
+      vec3 c=mix(vec3(.1,.35,1.),vec3(.65,.9,1.),across*flow);
+      gl_FragColor=vec4(c*across*along*flow*vis*uGain*.22,1.);
+    }`
+})));
+
+// ---- halo (背光) --------------------------------------------------------------
+const halo=new THREE.Group();
+halo.add(new THREE.Mesh(new THREE.RingGeometry(1.0,1.05,128),new THREE.MeshBasicMaterial({color:0x8fc8ff,transparent:true,opacity:0,blending:THREE.AdditiveBlending,depthWrite:false})));
+halo.add(new THREE.Mesh(new THREE.CircleGeometry(1.0,128),new THREE.MeshBasicMaterial({color:0x1a4a9a,transparent:true,opacity:0,blending:THREE.AdditiveBlending,depthWrite:false})));
+scene.add(halo);
+
+// ---- dust: gold embers from the lamp, blue motes around the self -------------
+function dust(n,blue){
+  const p=new Float32Array(n*3), s=new Float32Array(n);
+  for(let i=0;i<n;i++){ s[i]=Math.random();
+    if(blue){const a=Math.random()*6.28,r=.6+Math.random()*2.6; p.set([Math.cos(a)*r,-.5+Math.random()*1.5,SELF.pos[2]+Math.sin(a)*r*.8],i*3);}
+    else p.set([lamp.position.x+(Math.random()-.5)*.25,.1,lamp.position.z+(Math.random()-.5)*.2],i*3); }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.BufferAttribute(p,3)); g.setAttribute('seed',new THREE.BufferAttribute(s,1));
+  const k={value:blue?0:1};
+  scene.add(new THREE.Points(g,new THREE.ShaderMaterial({
+    uniforms:{uTime:U.uTime,uK:k},transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,
+    vertexShader:`attribute float seed; uniform float uTime; varying float vA;
+      void main(){ vec3 p=position; float t=fract(uTime*${blue?'.05':'.09'}+seed);
+        p.y+=t*${blue?'6.':'1.6'}; p.x+=sin(uTime*.7+seed*30.)*${blue?'.3':'.08'};
+        vec4 mv=modelViewMatrix*vec4(p,1.); gl_Position=projectionMatrix*mv;
+        gl_PointSize=${blue?'40.':'22.'}*(.35+seed)/-mv.z; vA=sin(t*3.14159)*(.5+.5*sin(uTime*2.+seed*50.)); }`,
+    fragmentShader:`uniform float uK; varying float vA;
+      void main(){ float d=length(gl_PointCoord-.5); float a=smoothstep(.5,0.,d);
+        gl_FragColor=vec4(${blue?'vec3(.5,.8,1.)':'vec3(1.,.66,.3)'}*a*a*vA*uK,1.); }`
+  })));
+  return k;
+}
+dust(70,false);
+const blueDust=dust(260,true);
+
+// stars
+{const n=700,p=new Float32Array(n*3);
+ for(let i=0;i<n;i++){const v=new THREE.Vector3().randomDirection(); v.y=Math.abs(v.y)*.9+.08; v.z=-Math.abs(v.z); v.multiplyScalar(60); p.set([v.x,v.y,v.z],i*3);}
+ const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.BufferAttribute(p,3));
+ scene.add(new THREE.Points(g,new THREE.PointsMaterial({color:0x9db4dd,size:1.3,sizeAttenuation:false,fog:false,transparent:true,opacity:.6})));}
+
+// ---- figures (AI-generated models, normalised to a target height) ------------
+function placed(obj,cfg){
+  const g=new THREE.Group(); g.add(obj);
+  obj.rotation.y=cfg.rotY;
+  let b=new THREE.Box3().setFromObject(obj); obj.scale.multiplyScalar(cfg.height/(b.max.y-b.min.y));
+  b=new THREE.Box3().setFromObject(obj); const c=b.getCenter(new THREE.Vector3());
+  obj.position.set(-c.x,-b.min.y,-c.z);
+  g.position.set(...cfg.pos); scene.add(g); return g;
+}
+let selfGroup=null, humanGroup=null, selfTopY=4;
+const loader=new GLTFLoader(); let pending=2;
+const done=()=>{ if(--pending===0) document.getElementById('loading').style.opacity=0; };
+// the human mesh has no texture: project the reference painting onto it from the front.
+// Each height band of the mesh is stretched to match the figure's outline in the painting at that height,
+// so the face, hair and sleeves land where they belong instead of sliding off the edges.
+const humanLamp={value:1}, humanRim={value:0};
+const humanTex=new THREE.TextureLoader().load('assets/human-tex.jpg'); humanTex.colorSpace=THREE.SRGBColorSpace; humanTex.anisotropy=8;
+const rowsP=fetch('assets/human-rows.json').then(r=>r.json());
+loader.load(HUMAN.url,async gltf=>{
+  const R=await rowsP, NR=R.rows.length;
+  humanGroup=placed(gltf.scene,HUMAN); humanGroup.updateMatrixWorld(true);
+  const box=new THREE.Box3().setFromObject(humanGroup), v=new THREE.Vector3();
+  // lit by position, not by normals: the generated surface is too bumpy for clean shading
+  const mat=new THREE.MeshBasicMaterial({map:humanTex});
+  mat.onBeforeCompile=sh=>{
+    Object.assign(sh.uniforms,{uLamp:{value:lampLight.position},uLampI:humanLamp,uRim:humanRim});
+    sh.vertexShader='varying vec3 vWP;\n'+sh.vertexShader.replace('#include <project_vertex>','#include <project_vertex>\n vWP=(modelMatrix*vec4(transformed,1.)).xyz;');
+    sh.fragmentShader='uniform vec3 uLamp; uniform float uLampI,uRim; varying vec3 vWP;\n'+sh.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+      float dl=distance(vWP,uLamp);
+      vec3 L=vec3(.27,.29,.37)*(.8+.35*smoothstep(.5,1.,vWP.y))
+            +vec3(1.,.6,.3)*uLampI*.5/(1.+dl*dl*2.6)
+            +vec3(.25,.45,1.)*uRim*.32*smoothstep(.35,1.05,vWP.y);
+      diffuseColor.rgb*=L;`);
+  };
+  gltf.scene.traverse(o=>{ if(!o.isMesh)return;
+    const g=o.geometry; g.computeVertexNormals();
+    const p=g.attributes.position, n=p.count, W=new Float32Array(n*3);
+    for(let i=0;i<n;i++){ v.fromBufferAttribute(p,i); o.localToWorld(v); W[i*3]=v.x; W[i*3+1]=v.y; W[i*3+2]=v.z; }
+    const band=y=>Math.min(NR-1,Math.max(0,Math.round((y-box.min.y)/(box.max.y-box.min.y)*(NR-1))));
+    // drop the hairpin "brim": top-of-head geometry that sticks out past the bun's outline in the painting
+    const keep=new Uint8Array(n).fill(1);
+    for(let i=0;i<n;i++){ const fy=(W[i*3+1]-box.min.y)/(box.max.y-box.min.y); if(fy<.84)continue;
+      const uG=.0146+(W[i*3]-box.min.x)/(box.max.x-box.min.x)*(.9844-.0146), [u0,u1]=R.rows[band(W[i*3+1])];
+      if(uG<u0-.012||uG>u1+.012) keep[i]=0; }
+    const ix=g.index.array, kept=[];
+    for(let f=0;f<ix.length;f+=3) if(keep[ix[f]]&&keep[ix[f+1]]&&keep[ix[f+2]]) kept.push(ix[f],ix[f+1],ix[f+2]);
+    g.setIndex(kept);
+    // mesh outline per height band
+    const lo=new Float32Array(NR).fill(1e9), hi=new Float32Array(NR).fill(-1e9);
+    for(let i=0;i<n;i++){ if(!keep[i])continue; const b=band(W[i*3+1]); lo[b]=Math.min(lo[b],W[i*3]); hi[b]=Math.max(hi[b],W[i*3]); }
+    for(let b=1;b<NR;b++){ if(lo[b]>1e8){lo[b]=lo[b-1];hi[b]=hi[b-1];} }
+    const sm=(a,b)=>{let s=0,c=0; for(let k=-3;k<=3;k++){const j=b+k; if(j>=0&&j<NR){s+=a[j];c++;}} return s/c;};
+    const LO=Float32Array.from(lo,(_,b)=>sm(lo,b)), HI=Float32Array.from(hi,(_,b)=>sm(hi,b));
+    const uv=new Float32Array(n*2);
+    for(let i=0;i<n;i++){
+      const x=W[i*3], fy=(W[i*3+1]-box.min.y)/(box.max.y-box.min.y), b=band(W[i*3+1]);
+      const gx=(x-box.min.x)/(box.max.x-box.min.x), uG=.0146+gx*(.9844-.0146);          // whole-figure fit
+      const fx=(x-LO[b])/Math.max(1e-4,HI[b]-LO[b]), [u0,u1]=R.rows[b], uR=u0+fx*(u1-u0); // per-band fit
+      const w=THREE.MathUtils.smoothstep(fy,.4,.5);                                     // bands only above the lap
+      uv[i*2]=uG+(uR-uG)*w; uv[i*2+1]=R.v[0]+fy*(R.v[1]-R.v[0]); }
+    g.setAttribute('uv',new THREE.BufferAttribute(uv,2)); o.material=mat; });
+  done();
+},undefined,e=>{document.getElementById('loading').textContent='人 物 模 型 加 载 失 败';console.error(e);});
+loader.load(SELF.url,gltf=>{
+  const mat=lightBody();
+  gltf.scene.traverse(o=>{ if(o.isMesh){ if(!o.geometry.attributes.normal)o.geometry.computeVertexNormals(); o.material=mat; } });
+  selfGroup=placed(gltf.scene,SELF);
+  const b=new THREE.Box3().setFromObject(selfGroup); selfTopY=b.max.y;
+  halo.position.set(0,b.max.y-SELF.height*.28,SELF.pos[2]-.6); halo.scale.setScalar(SELF.height*.3);
+  done();
+},undefined,e=>{document.getElementById('loading').textContent='真 我 模 型 加 载 失 败';console.error(e);});
+
+// ---- post -------------------------------------------------------------------
+const composer=new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene,camera));
+const bloom=new UnrealBloomPass(new THREE.Vector2(256,256),.8,.5,.35);
+composer.addPass(bloom); composer.addPass(new OutputPass());
+function resize(){ const w=innerWidth,h=innerHeight; renderer.setSize(w,h); composer.setSize(w,h); camera.aspect=w/h; camera.fov=w/h<.75?50:40; camera.updateProjectionMatrix(); }
+addEventListener('resize',resize); resize();
+
+// ---- input: drag / gyro orbits a little -------------------------------------
+const target=new THREE.Vector2(), cur=new THREE.Vector2();
+let dragging=false,last=null,gyro=false;
+addEventListener('pointermove',e=>{
+  if(e.pointerType==='mouse'&&!dragging) target.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight*2-1));
+  else if(dragging&&last){ target.x=THREE.MathUtils.clamp(target.x+(e.clientX-last.x)/innerWidth*2.5,-1,1); target.y=THREE.MathUtils.clamp(target.y-(e.clientY-last.y)/innerHeight*2,-1,1); }
+  last={x:e.clientX,y:e.clientY};
+});
+function enableGyro(){
+  const on=()=>{gyro=true; addEventListener('deviceorientation',e=>{ if(e.gamma==null)return;
+    target.set(THREE.MathUtils.clamp(e.gamma/30,-1,1),THREE.MathUtils.clamp((e.beta-50)/-30,-1,1)); });};
+  if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission)
+    DeviceOrientationEvent.requestPermission().then(s=>{if(s==='granted')on();}).catch(()=>{});
+  else on();
+}
+
+// ---- press and hold: the self lights up from below ---------------------------
+const ui=document.getElementById('ui'), prog=document.getElementById('prog');
+let holding=false,hold=0,locked=false,k=0;
+if(new URLSearchParams(location.search).has('r')){ locked=true; hold=1; k=1; ui.classList.add('on'); } // ?r = revealed
+addEventListener('pointerdown',e=>{ if(e.target.id==='again')return; if(!gyro)enableGyro(); holding=true; dragging=e.pointerType!=='mouse'; last={x:e.clientX,y:e.clientY}; });
+addEventListener('pointerup',()=>{holding=false;dragging=false;});
+addEventListener('pointercancel',()=>{holding=false;dragging=false;});
+document.getElementById('again').addEventListener('click',()=>{ locked=false; hold=0; ui.classList.remove('on'); });
+
+const clock=new THREE.Clock(), look=new THREE.Vector3();
+function tick(fixed){
+  const dt=fixed||Math.min(clock.getDelta(),.05); if(fixed)clock.elapsedTime+=fixed; const t=clock.elapsedTime;
+  if(!locked){ hold+=holding?dt/2.4:-dt/1.4; hold=THREE.MathUtils.clamp(hold,0,1);
+    if(hold>=1){locked=true; setTimeout(()=>ui.classList.add('on'),1400);} }
+  k+=((locked?1:hold*.7)-k)*Math.min(1,dt*(locked?1.1:4));
+  rise.value=THREE.MathUtils.lerp(SELF.pos[1]-.6,selfTopY+.6,k);
+  const full=THREE.MathUtils.smoothstep(k,.75,1);
+  halo.children[0].material.opacity=full; halo.children[1].material.opacity=full*.12;
+  blueDust.value=k; rimLight.intensity=k*7; humanRim.value=k; humanLamp.value=lampLight.intensity/.85; bloom.strength=.75+k*.2;
+  lampLight.intensity=.85+Math.sin(t*9)*.06+Math.sin(t*23)*.04;
+  prog.setAttribute('stroke-dashoffset',132*(1-hold));
+  U.uTime.value=t;
+  if(selfGroup){ selfGroup.position.y=SELF.pos[1]+Math.sin(t*.5)*.05; selfGroup.rotation.y=Math.sin(t*.23)*.04; }
+  if(humanGroup) humanGroup.scale.y=1+Math.sin(t*1.1)*.004;   // breathing
+
+  // camera: half-body on the scholar; tilts up toward the self as it appears
+  cur.lerp(target,Math.min(1,dt*2.5));
+  const yaw=Math.sin(t*.12)*.06+cur.x*.22, R=THREE.MathUtils.lerp(1.25,1.4,k);   // close enough that the frame cuts at the waist
+  camera.position.set(Math.sin(yaw)*R,1.0+cur.y*.08,Math.cos(yaw)*R);
+  look.set(0,THREE.MathUtils.lerp(1.1,1.16,k),-1.2);
+  camera.lookAt(look);
+  composer.render();
+}
+renderer.setAnimationLoop(()=>tick());
+window.__tick=(n=1,dt=1/30)=>{for(let i=0;i<n;i++)tick(dt);};
+window.__d={scene,camera,renderer};
+</script>
+</body>
+</html>
